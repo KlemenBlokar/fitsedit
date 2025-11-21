@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QStyledItemDelegate,
+    QTextEdit,
     QTableView,
     QToolBar,
     QVBoxLayout,
@@ -26,6 +28,26 @@ from PySide6.QtWidgets import (
 
 from . import core
 from .models import ColumnSpec, HeaderSortFilterProxyModel, HeaderTableModel, default_tag_columns
+
+
+class MultiRowEditDelegate(QStyledItemDelegate):
+    """If multiple rows are selected, apply the edited value to all of them for the same column."""
+
+    def setModelData(self, editor, model, index):  # noqa: D401, N802
+        super().setModelData(editor, model, index)
+        view = self.parent()
+        if not isinstance(view, QTableView):
+            return
+        selected_rows = [idx.row() for idx in view.selectionModel().selectedRows()]
+        if len(selected_rows) <= 1:
+            return
+
+        value = getattr(editor, "text", lambda: index.data(Qt.EditRole))()
+        for row in selected_rows:
+            if row == index.row():
+                continue
+            target = model.index(row, index.column())
+            model.setData(target, value, Qt.EditRole)
 
 
 class ColumnDialog(QDialog):
@@ -52,34 +74,46 @@ class ColumnDialog(QDialog):
 
 
 class BulkEditDialog(QDialog):
-    """Dialog to set or delete a header key for all selected rows."""
+    """Dialog to set or delete header keys for all selected rows (supports multiple lines)."""
 
     def __init__(self, parent: QWidget | None):
         super().__init__(parent)
         self.setWindowTitle("Bulk Edit")
-        layout = QFormLayout(self)
+        layout = QVBoxLayout(self)
 
-        self.key_edit = QLineEdit(self)
-        self.value_edit = QLineEdit(self)
-        self.action_box = QComboBox(self)
-        self.action_box.addItems(["set", "delete"])
+        hint = QLabel("Enter one edit per line:\n"
+                      "KEY=VALUE to set\n"
+                      "KEY= (empty value) to delete\n"
+                      "Example:\nOBSERVER=Alex\nFILTER=R\nTARGET=")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
 
-        layout.addRow("Key", self.key_edit)
-        layout.addRow("Value (ignored for delete)", self.value_edit)
-        layout.addRow("Action", self.action_box)
+        self.text = QTextEdit(self)
+        layout.addWidget(self.text)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    def operation(self) -> core.EditOperation | None:
-        key = self.key_edit.text().strip()
-        if not key:
-            return None
-        action = "delete" if self.action_box.currentText() == "delete" else "set"
-        value = None if action == "delete" else self.value_edit.text()
-        return core.EditOperation(key=key, value=value, action=action)
+    def operations(self) -> list[core.EditOperation]:
+        ops: list[core.EditOperation] = []
+        for line in self.text.toPlainText().splitlines():
+            if not line.strip():
+                continue
+            if "=" in line:
+                key, value = line.split("=", 1)
+            else:
+                key, value = line, ""
+            key = key.strip()
+            if not key:
+                continue
+            value = value.strip()
+            if value == "":
+                ops.append(core.EditOperation(key=key, action="delete"))
+            else:
+                ops.append(core.EditOperation(key=key, value=value, action="set"))
+        return ops
 
 
 class MainWindow(QMainWindow):
@@ -98,6 +132,7 @@ class MainWindow(QMainWindow):
         self.table.setSortingEnabled(True)
         self.table.setSelectionBehavior(QTableView.SelectRows)
         self.table.setSelectionMode(QTableView.ExtendedSelection)
+        self.table.setItemDelegate(MultiRowEditDelegate(self.table))
 
         central = QWidget(self)
         layout = QVBoxLayout(central)
@@ -116,6 +151,10 @@ class MainWindow(QMainWindow):
         load_btn.clicked.connect(self.load_files)
         bar.addWidget(load_btn)
 
+        dir_btn = QPushButton("Add folder…", self)
+        dir_btn.clicked.connect(self.load_directory)
+        bar.addWidget(dir_btn)
+
         cols_btn = QPushButton("Columns…", self)
         cols_btn.clicked.connect(self.configure_columns)
         bar.addWidget(cols_btn)
@@ -129,12 +168,28 @@ class MainWindow(QMainWindow):
         bar.addWidget(save_btn)
 
     # Actions -------------------------------------------------------------
-    def load_files(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(self, "Select FITS files", "", "FITS files (*.fits *.fts)")
+    def _load_paths(self, paths: List[Path]) -> None:
         if not paths:
             return
-        headers = core.load_many([Path(p) for p in paths])
-        self.model.set_rows(headers)
+        existing_rows = self.model.rows()
+        existing_keys = {(r.path.resolve(), r.hdu_index) for r in existing_rows}
+        new_paths = [Path(p) for p in paths if (Path(p).resolve(), 0) not in existing_keys]
+        if not new_paths:
+            return
+        headers = core.load_many(new_paths)
+        self.model.set_rows(existing_rows + headers)
+
+    def load_files(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(self, "Select FITS files", "", "FITS files (*.fits *.fts)")
+        self._load_paths([Path(p) for p in paths])
+
+    def load_directory(self) -> None:
+        directory = QFileDialog.getExistingDirectory(self, "Select directory with FITS files")
+        if not directory:
+            return
+        dir_path = Path(directory)
+        fits_paths = list(dir_path.glob("*.fits")) + list(dir_path.glob("*.fts"))
+        self._load_paths(fits_paths)
 
     def configure_columns(self) -> None:
         dialog = ColumnDialog(self, self.model.tag_columns())
@@ -149,12 +204,12 @@ class MainWindow(QMainWindow):
         dialog = BulkEditDialog(self)
         if dialog.exec() != QDialog.Accepted:
             return
-        op = dialog.operation()
-        if not op:
-            QMessageBox.warning(self, "Bulk edit", "No key provided.")
+        ops = dialog.operations()
+        if not ops:
+            QMessageBox.warning(self, "Bulk edit", "No edits provided.")
             return
         indices = self._selected_row_indices()
-        self.model.apply_bulk([op], selection=indices or None)
+        self.model.apply_bulk(ops, selection=indices or None)
 
     def save_dirty(self) -> None:
         rows = self.model.rows()
@@ -176,4 +231,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
