@@ -1,0 +1,13 @@
+Metadata-Version: 2.4
+Name: fitsedit
+Version: 0.1.0
+Summary: FITS metadata editor with GUI and batch tooling
+Author-email: Your Name <you@example.com>
+Requires-Python: >=3.10
+Requires-Dist: astropy>=6.0.0
+Requires-Dist: PySide6>=6.6.0
+Provides-Extra: dev
+Requires-Dist: pytest; extra == "dev"
+Requires-Dist: pytest-qt; extra == "dev"
+Requires-Dist: pytest-cov; extra == "dev"
+Requires-Dist: ruff; extra == "dev"

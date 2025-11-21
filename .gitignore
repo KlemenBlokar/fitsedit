@@ -1,0 +1,14 @@
+# Virtualenvs and Python cache
+.venv/
+__pycache__/
+.pytest_cache/
+.coverage
+
+# IDE/editor
+.idea/
+.vscode/
+
+# OS noise
+.DS_Store
+Thumbs.db
+
