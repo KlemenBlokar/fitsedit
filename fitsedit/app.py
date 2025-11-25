@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import List
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QKeySequence, QShortcut, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QStyledItemDelegate,
     QTextEdit,
     QTableView,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
     QComboBox,
 )
+from astropy.io import fits
 
 from . import core
 from .models import ColumnSpec, HeaderSortFilterProxyModel, HeaderTableModel, default_tag_columns
@@ -51,6 +53,73 @@ class MultiRowEditDelegate(QStyledItemDelegate):
                 continue
             target = model.index(row, index.column())
             model.setData(target, value, Qt.EditRole)
+
+
+class PreviewWidget(QWidget):
+    """Simple image preview for the currently selected FITS file."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        self.label = QLabel("No preview")
+        self.label.setAlignment(Qt.AlignCenter)
+        self.label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        layout.addWidget(self.label)
+
+    def show_message(self, text: str) -> None:
+        self.label.setText(text)
+        self.label.setPixmap(QPixmap())
+
+    def show_fits(self, path: Path, hdu_index: int = 0) -> None:
+        try:
+            with fits.open(path, memmap=True) as hdul:
+                data = hdul[hdu_index].data
+        except Exception as exc:  # noqa: BLE001
+            self.show_message(f"Failed to load preview:\n{exc}")
+            return
+
+        if data is None:
+            self.show_message("No image data in HDU")
+            return
+
+        try:
+            import numpy as np
+        except Exception as exc:  # noqa: BLE001
+            self.show_message(f"Numpy unavailable: {exc}")
+            return
+
+        arr = np.asarray(data)
+        if arr.ndim > 2:
+            arr = arr[0]
+        if arr.ndim != 2:
+            self.show_message("Unsupported image shape")
+            return
+
+        arr = np.nan_to_num(arr)
+        amin = arr.min()
+        amax = arr.max()
+        if amax - amin > 0:
+            norm = (arr - amin) / (amax - amin)
+        else:
+            norm = arr * 0
+        img8 = (norm * 255).clip(0, 255).astype("uint8")
+
+        h, w = img8.shape
+        image = QImage(img8.data, w, h, img8.strides[0], QImage.Format_Grayscale8)
+        pixmap = QPixmap.fromImage(image.copy())
+        scaled = pixmap.scaled(self.label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.label.setPixmap(scaled)
+        self.label.setText("")
+
+    def resizeEvent(self, event):  # noqa: D401, N802
+        if not self.label.pixmap():
+            super().resizeEvent(event)
+            return
+        pm = self.label.pixmap()
+        if pm:
+            scaled = pm.scaled(self.label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.label.setPixmap(scaled)
+        super().resizeEvent(event)
 
 
 class ColumnDialog(QDialog):
@@ -162,10 +231,17 @@ class MainWindow(QMainWindow):
         self.table.setSelectionBehavior(QTableView.SelectRows)
         self.table.setSelectionMode(QTableView.MultiSelection)
         self.table.setItemDelegate(MultiRowEditDelegate(self.table))
+        self.table.selectionModel().selectionChanged.connect(self._update_preview_from_selection)
+        self.table.selectionModel().currentChanged.connect(lambda *_: self._update_preview_from_selection())
+
+        self.preview = PreviewWidget(self)
 
         central = QWidget(self)
-        layout = QVBoxLayout(central)
+        layout = QHBoxLayout(central)
         layout.addWidget(self.table)
+        layout.addWidget(self.preview)
+        layout.setStretch(0, 3)
+        layout.setStretch(1, 2)
         self.setCentralWidget(central)
 
         self._setup_toolbar()
@@ -217,6 +293,9 @@ class MainWindow(QMainWindow):
             return
         headers = core.load_many(new_paths)
         self.model.set_rows(existing_rows + headers)
+        if not self.table.selectionModel().hasSelection() and self.model.rowCount() > 0:
+            self.table.selectRow(0)
+        self._update_preview_from_selection()
 
     def load_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(self, "Select FITS files", "", "FITS files (*.fits *.fts)")
@@ -261,6 +340,36 @@ class MainWindow(QMainWindow):
         else:
             QMessageBox.information(self, "Save", "Saved dirty headers (backups created).")
 
+    def _current_row_for_preview(self) -> core.HeaderRow | None:
+        sm = self.table.selectionModel()
+        if not sm:
+            return None
+
+        source_row: int | None = None
+
+        current = sm.currentIndex()
+        if current.isValid():
+            source_row = self.proxy.mapToSource(current).row()
+        else:
+            selection = sm.selectedRows()
+            if selection:
+                source_row = self.proxy.mapToSource(selection[-1]).row()
+
+        rows = self.model.rows()
+        if source_row is not None and 0 <= source_row < len(rows):
+            return rows[source_row]
+        return None
+
+    def _update_preview_from_selection(self) -> None:
+        row = self._current_row_for_preview()
+        if not row:
+            self.preview.show_message("No selection")
+            return
+        if not row.path.exists():
+            self.preview.show_message(f"File not found:\n{row.path}")
+            return
+        self.preview.show_fits(row.path, hdu_index=row.hdu_index)
+
     def set_quarantine_dir(self) -> None:
         directory = QFileDialog.getExistingDirectory(self, "Select quarantine directory")
         if directory:
@@ -282,6 +391,7 @@ class MainWindow(QMainWindow):
         if moved:
             self.model.remove_indices(indices)
             QMessageBox.information(self, "Quarantine", f"Moved {len(moved)} file(s) to {self.quarantine_dir}")
+            self._update_preview_from_selection()
         if failures:
             errors = "\n".join(f"{p}: {err}" for p, err in failures)
             QMessageBox.critical(self, "Quarantine", f"Failed to move some files:\n{errors}")
