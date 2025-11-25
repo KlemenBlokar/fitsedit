@@ -8,6 +8,7 @@ from fitsedit import core
 
 def make_fits(tmp_path: Path) -> Path:
     path = tmp_path / "sample.fits"
+    path.parent.mkdir(parents=True, exist_ok=True)
     hdu = fits.PrimaryHDU()
     hdu.header["OBSERVER"] = "Jane"
     hdu.header["FILTER"] = "R"
@@ -41,3 +42,15 @@ def test_delete_and_write_back(tmp_path: Path):
     assert saved[0].dirty is False
     assert saved[0].error is None
 
+
+def test_move_rows_to_quarantine(tmp_path: Path):
+    path1 = make_fits(tmp_path / "a")
+    path2 = make_fits(tmp_path / "b")
+    rows = core.load_many([path1, path2])
+
+    dest = tmp_path / "quarantine"
+    moved, failures = core.move_rows_to_quarantine(rows, dest)
+    assert not failures
+    assert len(moved) == 2
+    assert all(p.parent == dest for p in moved)
+    assert not path1.exists() and not path2.exists()

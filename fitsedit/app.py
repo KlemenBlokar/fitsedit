@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import List
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -121,6 +122,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("FITS Tag Editor")
         self.resize(900, 600)
+        self.quarantine_dir: Path | None = None
 
         self.model = HeaderTableModel(tag_columns=default_tag_columns())
         self.proxy = HeaderSortFilterProxyModel(self)
@@ -155,6 +157,14 @@ class MainWindow(QMainWindow):
         dir_btn.clicked.connect(self.load_directory)
         bar.addWidget(dir_btn)
 
+        quarantine_btn = QPushButton("Set quarantine…", self)
+        quarantine_btn.clicked.connect(self.set_quarantine_dir)
+        bar.addWidget(quarantine_btn)
+
+        move_btn = QPushButton("Send to quarantine", self)
+        move_btn.clicked.connect(self.move_to_quarantine)
+        bar.addWidget(move_btn)
+
         cols_btn = QPushButton("Columns…", self)
         cols_btn.clicked.connect(self.configure_columns)
         bar.addWidget(cols_btn)
@@ -166,6 +176,8 @@ class MainWindow(QMainWindow):
         save_btn = QPushButton("Save dirty", self)
         save_btn.clicked.connect(self.save_dirty)
         bar.addWidget(save_btn)
+
+        QShortcut(QKeySequence("Ctrl+Shift+Q"), self, activated=self.move_to_quarantine)
 
     # Actions -------------------------------------------------------------
     def _load_paths(self, paths: List[Path]) -> None:
@@ -220,6 +232,31 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Save", f"Errors while saving:\n{json.dumps(errors, indent=2)}")
         else:
             QMessageBox.information(self, "Save", "Saved dirty headers (backups created).")
+
+    def set_quarantine_dir(self) -> None:
+        directory = QFileDialog.getExistingDirectory(self, "Select quarantine directory")
+        if directory:
+            self.quarantine_dir = Path(directory)
+            QMessageBox.information(self, "Quarantine", f"Quarantine directory set to:\n{directory}")
+
+    def move_to_quarantine(self) -> None:
+        indices = self._selected_row_indices()
+        if not indices:
+            QMessageBox.information(self, "Quarantine", "No rows selected.")
+            return
+        if not self.quarantine_dir:
+            QMessageBox.warning(self, "Quarantine", "Set a quarantine directory first.")
+            return
+
+        rows = [self.model.rows()[i] for i in indices]
+        moved, failures = core.move_rows_to_quarantine(rows, self.quarantine_dir)
+
+        if moved:
+            self.model.remove_indices(indices)
+            QMessageBox.information(self, "Quarantine", f"Moved {len(moved)} file(s) to {self.quarantine_dir}")
+        if failures:
+            errors = "\n".join(f"{p}: {err}" for p, err in failures)
+            QMessageBox.critical(self, "Quarantine", f"Failed to move some files:\n{errors}")
 
 
 def main() -> None:

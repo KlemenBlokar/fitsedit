@@ -33,6 +33,18 @@ def test_model_roundtrip_edit(app):  # noqa: ARG001
     assert model.rows()[0].header["OBSERVER"] == "Alex"
 
 
+def test_remove_indices():
+    rows = [
+        core.HeaderRow(path=Path("a.fits"), hdu_index=0, header=fits.Header({"OBSERVER": "Jane"})),
+        core.HeaderRow(path=Path("b.fits"), hdu_index=0, header=fits.Header({"OBSERVER": "Bob"})),
+    ]
+    model = models.HeaderTableModel(rows=rows, tag_columns=[models.ColumnSpec("OBSERVER", "OBSERVER")])
+    assert len(model.rows()) == 2
+    model.remove_indices([0])
+    assert len(model.rows()) == 1
+    assert model.rows()[0].path.name == "b.fits"
+
+
 def test_delegate_applies_to_selected_rows(app):  # noqa: ARG001
     rows = [
         core.HeaderRow(path=Path("a.fits"), hdu_index=0, header=fits.Header({"OBSERVER": "Jane"})),

@@ -134,6 +134,17 @@ class HeaderTableModel(QAbstractTableModel):
                 self._rows[row_index] = updated_subset[idx]
         self.endResetModel()
 
+    def remove_indices(self, indices: Sequence[int]) -> None:
+        """Remove rows at the given indices."""
+        if not indices:
+            return
+        to_remove = sorted(set(indices), reverse=True)
+        self.beginResetModel()
+        for idx in to_remove:
+            if 0 <= idx < len(self._rows):
+                del self._rows[idx]
+        self.endResetModel()
+
 
 class HeaderSortFilterProxyModel(QSortFilterProxyModel):
     """Sorts based on stringified DisplayRole."""

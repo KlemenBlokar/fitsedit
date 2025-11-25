@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, List, Literal
 import shutil
+import itertools
 
 from astropy.io import fits
 
@@ -121,3 +122,30 @@ def write_headers(rows: Iterable[HeaderRow], backup: bool = True) -> List[Header
 def header_value(header: fits.Header, key: str) -> Any:
     """Return header value or empty string for missing keys (safe for UI display)."""
     return header.get(key, "")
+
+
+def _unique_path(dest_dir: Path, name: str) -> Path:
+    candidate = dest_dir / name
+    if not candidate.exists():
+        return candidate
+    stem = candidate.stem
+    suffix = candidate.suffix
+    for i in itertools.count(1):
+        alt = dest_dir / f"{stem}_{i}{suffix}"
+        if not alt.exists():
+            return alt
+
+
+def move_rows_to_quarantine(rows: Iterable[HeaderRow], dest_dir: Path) -> tuple[list[Path], list[tuple[Path, str]]]:
+    """Move backing files for rows into dest_dir, returning (moved_paths, failures)."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    moved: list[Path] = []
+    failures: list[tuple[Path, str]] = []
+    for row in rows:
+        try:
+            target = _unique_path(dest_dir, row.path.name)
+            shutil.move(str(row.path), str(target))
+            moved.append(target)
+        except Exception as exc:  # noqa: BLE001
+            failures.append((row.path, str(exc)))
+    return moved, failures
