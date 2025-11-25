@@ -145,6 +145,13 @@ class HeaderTableModel(QAbstractTableModel):
                 del self._rows[idx]
         self.endResetModel()
 
+    def available_keywords(self) -> List[str]:
+        """Return sorted list of unique header keywords across loaded rows."""
+        keys: set[str] = set()
+        for row in self._rows:
+            keys.update(row.header.keys())
+        return sorted(keys)
+
 
 class HeaderSortFilterProxyModel(QSortFilterProxyModel):
     """Sorts based on stringified DisplayRole."""

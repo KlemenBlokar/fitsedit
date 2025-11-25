@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -52,17 +54,26 @@ class MultiRowEditDelegate(QStyledItemDelegate):
 
 
 class ColumnDialog(QDialog):
-    """Simple dialog to set tag columns as a comma-separated list."""
+    """Dialog to set tag columns via checkbox list of discovered keywords."""
 
-    def __init__(self, parent: QWidget | None, current: List[ColumnSpec]):
+    def __init__(self, parent: QWidget | None, current: List[ColumnSpec], available: list[str]):
         super().__init__(parent)
         self.setWindowTitle("Configure Columns")
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Enter FITS keywords separated by commas"))
-        self.edit = QLineEdit(self)
-        self.edit.setText(", ".join(col.key for col in current))
-        layout.addWidget(self.edit)
+        layout.addWidget(QLabel("Select keywords to show as columns"))
+        self.list_widget = QListWidget(self)
+        current_keys = {c.normalized_key() for c in current}
+        all_keys = sorted(set(key.upper() for key in available) | current_keys)
+        for key in all_keys:
+            item = QListWidgetItem(key, self.list_widget)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if key.upper() in current_keys else Qt.Unchecked)
+        layout.addWidget(self.list_widget)
+
+        layout.addWidget(QLabel("Add keywords (comma-separated)"))
+        self.extra_edit = QLineEdit(self)
+        layout.addWidget(self.extra_edit)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
         buttons.accepted.connect(self.accept)
@@ -70,8 +81,24 @@ class ColumnDialog(QDialog):
         layout.addWidget(buttons)
 
     def columns(self) -> List[ColumnSpec]:
-        raw = [part.strip().upper() for part in self.edit.text().split(",") if part.strip()]
-        return [ColumnSpec(key=r, label=r) for r in raw]
+        cols: List[str] = []
+        for i in range(self.list_widget.count()):
+            item = self.list_widget.item(i)
+            if item.checkState() == Qt.Checked:
+                key = item.text().strip().upper()
+                cols.append(key)
+
+        extra_raw = [part.strip().upper() for part in self.extra_edit.text().split(",") if part.strip()]
+        cols.extend(extra_raw)
+
+        seen = set()
+        unique_cols = []
+        for key in cols:
+            if key in seen:
+                continue
+            seen.add(key)
+            unique_cols.append(ColumnSpec(key=key, label=key))
+        return unique_cols
 
 
 class BulkEditDialog(QDialog):
@@ -204,7 +231,8 @@ class MainWindow(QMainWindow):
         self._load_paths(fits_paths)
 
     def configure_columns(self) -> None:
-        dialog = ColumnDialog(self, self.model.tag_columns())
+        keywords = self.model.available_keywords()
+        dialog = ColumnDialog(self, self.model.tag_columns(), keywords)
         if dialog.exec() == QDialog.Accepted:
             self.model.set_tag_columns(dialog.columns())
 

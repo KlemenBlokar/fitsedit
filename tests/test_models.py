@@ -9,7 +9,7 @@ from PySide6.QtCore import QItemSelectionModel  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLineEdit, QTableView  # noqa: E402
 
 from fitsedit import core, models  # noqa: E402
-from fitsedit.app import MultiRowEditDelegate  # noqa: E402
+from fitsedit.app import MultiRowEditDelegate, ColumnDialog  # noqa: E402
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -72,3 +72,25 @@ def test_delegate_applies_to_selected_rows(app):  # noqa: ARG001
 
     assert model.rows()[0].header["OBSERVER"] == "Alex"
     assert model.rows()[1].header["OBSERVER"] == "Alex"
+
+
+def test_available_keywords():
+    rows = [
+        core.HeaderRow(path=Path("a.fits"), hdu_index=0, header=fits.Header({"OBSERVER": "Jane", "FILTER": "R"})),
+        core.HeaderRow(path=Path("b.fits"), hdu_index=0, header=fits.Header({"TARGET": "M42"})),
+    ]
+    model = models.HeaderTableModel(rows=rows)
+    keys = model.available_keywords()
+    assert "OBSERVER" in keys
+    assert "FILTER" in keys
+    assert "TARGET" in keys
+
+
+def test_column_dialog_allows_manual_keywords(app):  # noqa: ARG001
+    current = [models.ColumnSpec("OBSERVER", "OBSERVER")]
+    dialog = ColumnDialog(None, current=current, available=["OBSERVER", "FILTER"])
+    dialog.extra_edit.setText("NEWKEY")
+    cols = dialog.columns()
+    names = [c.key for c in cols]
+    assert "OBSERVER" in names
+    assert "NEWKEY" in names
