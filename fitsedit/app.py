@@ -131,7 +131,7 @@ class MainWindow(QMainWindow):
         self.table.setModel(self.proxy)
         self.table.setSortingEnabled(True)
         self.table.setSelectionBehavior(QTableView.SelectRows)
-        self.table.setSelectionMode(QTableView.ExtendedSelection)
+        self.table.setSelectionMode(QTableView.MultiSelection)
         self.table.setItemDelegate(MultiRowEditDelegate(self.table))
 
         central = QWidget(self)
