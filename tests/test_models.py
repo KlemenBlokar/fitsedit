@@ -9,7 +9,7 @@ from PySide6.QtCore import QItemSelectionModel  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLineEdit, QTableView  # noqa: E402
 
 from fitsedit import core, models  # noqa: E402
-from fitsedit.app import MultiRowEditDelegate, ColumnDialog  # noqa: E402
+from fitsedit.app import MultiRowEditDelegate, ColumnDialog, MainWindow  # noqa: E402
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -94,3 +94,22 @@ def test_column_dialog_allows_manual_keywords(app):  # noqa: ARG001
     names = [c.key for c in cols]
     assert "OBSERVER" in names
     assert "NEWKEY" in names
+
+
+def test_main_window_clear_selection(app):  # noqa: ARG001
+    rows = [
+        core.HeaderRow(path=Path("a.fits"), hdu_index=0, header=fits.Header({"OBSERVER": "Jane"})),
+        core.HeaderRow(path=Path("b.fits"), hdu_index=0, header=fits.Header({"OBSERVER": "Bob"})),
+    ]
+    window = MainWindow()
+    window.model.set_rows(rows)
+
+    sm = window.table.selectionModel()
+    sm.select(window.proxy.index(0, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+    sm.select(window.proxy.index(1, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+    assert sm.hasSelection()
+
+    window.clear_selection()
+    assert not sm.hasSelection()
+    assert not sm.currentIndex().isValid()
+    window.close()

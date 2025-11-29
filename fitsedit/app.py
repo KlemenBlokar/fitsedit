@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import List
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QModelIndex, QItemSelectionModel
 from PySide6.QtGui import QKeySequence, QShortcut, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QStyledItemDelegate,
+    QSlider,
     QTextEdit,
     QTableView,
     QToolBar,
@@ -33,6 +34,56 @@ from astropy.io import fits
 
 from . import core
 from .models import ColumnSpec, HeaderSortFilterProxyModel, HeaderTableModel, default_tag_columns
+
+
+def load_preview_array(path: Path, hdu_index: int = 0):
+    """Load image data for preview, retrying without memmap when scaling keywords block mmap."""
+    try:
+        import numpy as np
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"Numpy unavailable: {exc}") from exc
+
+    last_error: Exception | None = None
+    for memmap in (True, False):
+        try:
+            with fits.open(path, memmap=memmap) as hdul:
+                data = hdul[hdu_index].data
+                if data is None:
+                    return None
+                return np.array(data, copy=True)
+        except ValueError as exc:
+            last_error = exc
+            msg = str(exc).lower()
+            if memmap and ("memmap" in msg or "memory-mapped" in msg):
+                continue
+            raise
+    if last_error:
+        raise last_error
+    return None
+
+
+def stretch_to_uint8(arr, clip_percentiles: tuple[float, float] = (1.0, 99.0), gamma: float = 1.0):
+    """Normalize array to 0-255 uint8 with percentile clipping and gamma."""
+    import numpy as np
+
+    data = np.asarray(arr)
+    if data.ndim != 2:
+        raise ValueError("stretch_to_uint8 expects 2D array")
+
+    finite = np.isfinite(data)
+    if not finite.any():
+        return np.zeros_like(data, dtype="uint8")
+
+    finite_vals = data[finite]
+    lo, hi = np.percentile(finite_vals, clip_percentiles)
+    if hi <= lo:
+        return np.zeros_like(data, dtype="uint8")
+
+    norm = (data - lo) / (hi - lo)
+    norm = np.clip(norm, 0, 1)
+    if gamma > 0 and gamma != 1.0:
+        norm = np.power(norm, 1.0 / gamma)
+    return (norm * 255).astype("uint8")
 
 
 class MultiRowEditDelegate(QStyledItemDelegate):
@@ -60,49 +111,63 @@ class PreviewWidget(QWidget):
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self._current_array = None
+
         layout = QVBoxLayout(self)
         self.label = QLabel("No preview")
         self.label.setAlignment(Qt.AlignCenter)
         self.label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         layout.addWidget(self.label)
 
+        controls = QHBoxLayout()
+        self.gamma_slider = QSlider(Qt.Horizontal, self)
+        self.gamma_slider.setRange(20, 300)  # 0.2x .. 3.0x
+        self.gamma_slider.setValue(100)
+        self.gamma_slider.valueChanged.connect(self._render_cached)
+        controls.addWidget(QLabel("Gamma"))
+        controls.addWidget(self.gamma_slider)
+        self.gamma_value_label = QLabel("1.0")
+        controls.addWidget(self.gamma_value_label)
+        layout.addLayout(controls)
+
     def show_message(self, text: str) -> None:
         self.label.setText(text)
         self.label.setPixmap(QPixmap())
+        self._current_array = None
 
     def show_fits(self, path: Path, hdu_index: int = 0) -> None:
         try:
-            with fits.open(path, memmap=True) as hdul:
-                data = hdul[hdu_index].data
+            arr = load_preview_array(path, hdu_index=hdu_index)
         except Exception as exc:  # noqa: BLE001
             self.show_message(f"Failed to load preview:\n{exc}")
             return
 
-        if data is None:
+        if arr is None:
             self.show_message("No image data in HDU")
             return
 
-        try:
-            import numpy as np
-        except Exception as exc:  # noqa: BLE001
-            self.show_message(f"Numpy unavailable: {exc}")
-            return
-
-        arr = np.asarray(data)
         if arr.ndim > 2:
             arr = arr[0]
         if arr.ndim != 2:
             self.show_message("Unsupported image shape")
             return
 
-        arr = np.nan_to_num(arr)
-        amin = arr.min()
-        amax = arr.max()
-        if amax - amin > 0:
-            norm = (arr - amin) / (amax - amin)
-        else:
-            norm = arr * 0
-        img8 = (norm * 255).clip(0, 255).astype("uint8")
+        self._current_array = arr
+        self._render_cached()
+
+    def _gamma(self) -> float:
+        return self.gamma_slider.value() / 100.0
+
+    def _render_cached(self) -> None:
+        if self._current_array is None:
+            return
+        gamma = self._gamma()
+        self.gamma_value_label.setText(f"{gamma:.2f}")
+        try:
+            img8 = stretch_to_uint8(self._current_array, gamma=gamma)
+        except Exception as exc:  # noqa: BLE001
+            self.show_message(f"Failed to render:\n{exc}")
+            return
 
         h, w = img8.shape
         image = QImage(img8.data, w, h, img8.strides[0], QImage.Format_Grayscale8)
@@ -276,11 +341,16 @@ class MainWindow(QMainWindow):
         bulk_btn.clicked.connect(self.bulk_edit_selection)
         bar.addWidget(bulk_btn)
 
+        clear_btn = QPushButton("Clear selection", self)
+        clear_btn.clicked.connect(self.clear_selection)
+        bar.addWidget(clear_btn)
+
         save_btn = QPushButton("Save dirty", self)
         save_btn.clicked.connect(self.save_dirty)
         bar.addWidget(save_btn)
 
         QShortcut(QKeySequence("Ctrl+Shift+Q"), self, activated=self.move_to_quarantine)
+        QShortcut(QKeySequence("Ctrl+Shift+A"), self, activated=self.clear_selection)
 
     # Actions -------------------------------------------------------------
     def _load_paths(self, paths: List[Path]) -> None:
@@ -395,6 +465,14 @@ class MainWindow(QMainWindow):
         if failures:
             errors = "\n".join(f"{p}: {err}" for p, err in failures)
             QMessageBox.critical(self, "Quarantine", f"Failed to move some files:\n{errors}")
+
+    def clear_selection(self) -> None:
+        sm = self.table.selectionModel()
+        if not sm:
+            return
+        sm.clearSelection()
+        sm.setCurrentIndex(QModelIndex(), QItemSelectionModel.Clear | QItemSelectionModel.Rows)
+        self._update_preview_from_selection()
 
 
 def main() -> None:
