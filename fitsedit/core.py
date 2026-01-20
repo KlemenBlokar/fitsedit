@@ -110,8 +110,9 @@ def write_headers(rows: Iterable[HeaderRow], backup: bool = True) -> List[Header
                 shutil.copy2(row.path, backup_path)
 
             with fits.open(row.path, mode="update") as hdul:
+                # Use strip=False so astropy keeps reserved keywords (e.g., BZERO/BSCALE) when copying.
                 hdul[row.hdu_index].header.clear()
-                hdul[row.hdu_index].header.extend(row.header)
+                hdul[row.hdu_index].header.extend(row.header, strip=False)
                 hdul.flush()
             result.append(HeaderRow(path=row.path, hdu_index=row.hdu_index, header=row.header, dirty=False))
         except Exception as exc:  # noqa: BLE001

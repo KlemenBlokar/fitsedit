@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import numpy as np
 import pytest
 from astropy.io import fits
 
@@ -54,3 +55,22 @@ def test_move_rows_to_quarantine(tmp_path: Path):
     assert len(moved) == 2
     assert all(p.parent == dest for p in moved)
     assert not path1.exists() and not path2.exists()
+
+
+def test_preserve_unsigned_scaling_keywords(tmp_path: Path):
+    data_path = tmp_path / "u16.fits"
+    data = np.array([[0, 1], [2, 3]], dtype=np.uint16)
+    fits.PrimaryHDU(data=data).writeto(data_path)
+
+    rows = core.load_many([data_path])
+    edits = [core.EditOperation(key="OBSERVER", value="Alex")]
+    updated = core.apply_bulk_edits(rows, edits)
+    saved = core.write_headers(updated, backup=False)
+
+    assert saved[0].error is None
+    with fits.open(data_path) as hdul:
+        hdr = hdul[0].header
+        assert hdr.get("BZERO") == 32768
+        assert hdr.get("BSCALE") == 1
+        data = hdul[0].data
+        assert data.min() == 0 and data.max() == 3
